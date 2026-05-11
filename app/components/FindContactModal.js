@@ -33,6 +33,7 @@ export default function FindContactModal({ job, onClose }) {
   const [error,        setError]        = useState('')
   const [activeTabs,   setActiveTabs]   = useState({})
   const [copied,       setCopied]       = useState(null)
+  const [copiedEmail,  setCopiedEmail]  = useState(null)
   const fileInputRef = useRef(null)
 
   const companyName  = job.company_name || job.companies?.name || 'the company'
@@ -82,6 +83,7 @@ export default function FindContactModal({ job, onClose }) {
       formData.append('company_name',    companyName)
       formData.append('job_title',       job.title)
       formData.append('job_description', job.description || '')
+      formData.append('apply_url',       job.apply_url || '')
       if (background.trim()) formData.append('user_background', background.trim())
       if (resumeFile)        formData.append('resume', resumeFile)
 
@@ -108,6 +110,12 @@ export default function FindContactModal({ job, onClose }) {
     await navigator.clipboard.writeText(text)
     setCopied(key)
     setTimeout(() => setCopied(null), 2000)
+  }
+
+  async function copyEmail(email, key) {
+    await navigator.clipboard.writeText(email)
+    setCopiedEmail(key)
+    setTimeout(() => setCopiedEmail(null), 2000)
   }
 
   function setTab(i, tab) { setActiveTabs(t => ({ ...t, [i]: tab })) }
@@ -291,6 +299,64 @@ export default function FindContactModal({ job, onClose }) {
                             </span>
                           )}
                         </div>
+
+                        {/* Predicted emails */}
+                        {contact.predicted_emails?.length > 0 && (
+                          <div className="mb-4">
+                            <div className="flex items-center gap-1.5 mb-1">
+                              <span className="text-xs font-bold text-zinc-700">Predicted email formats</span>
+                              <span
+                                title="We generate these from the contact's name and company domain. The most common format for startups is firstname@company.com"
+                                className="text-zinc-400 cursor-help text-xs select-none"
+                              >ℹ</span>
+                              <span className={`ml-auto text-xs font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                                contact.confidence === 'high'   ? 'bg-green-100 text-green-700' :
+                                contact.confidence === 'medium' ? 'bg-amber-100 text-amber-700' :
+                                                                  'bg-zinc-100 text-zinc-500'
+                              }`}>
+                                {contact.confidence === 'high'   ? '✓ High confidence contact' :
+                                 contact.confidence === 'medium' ? '~ Medium confidence' :
+                                                                   '? Low confidence'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-zinc-400 mb-2">
+                              {contact.confidence === 'high'   ? 'Email formats are likely accurate.' :
+                               contact.confidence === 'medium' ? 'Verify on LinkedIn before sending.' :
+                                                                 'Confirm on LinkedIn first.'}
+                            </p>
+                            <div className="space-y-1.5">
+                              {contact.predicted_emails.map((email, ei) => {
+                                const emailKey = `${i}-${ei}`
+                                const rowCls =
+                                  contact.confidence === 'high'   ? 'border border-zinc-300 text-zinc-800' :
+                                  contact.confidence === 'medium' ? 'border border-dashed border-zinc-300 text-zinc-500' :
+                                                                    'border border-dotted border-zinc-200 text-zinc-400'
+                                return (
+                                  <div key={ei} className={`relative flex items-center justify-between rounded-lg px-3 py-1.5 ${rowCls}`}>
+                                    <span className="font-mono text-xs">{email}</span>
+                                    <div className="relative flex items-center shrink-0 ml-2">
+                                      {copiedEmail === emailKey && (
+                                        <span className="absolute right-5 bottom-5 text-xs bg-zinc-800 text-white px-2 py-1 rounded whitespace-nowrap z-10">
+                                          Copied! Predicted format, not verified.
+                                        </span>
+                                      )}
+                                      <button
+                                        onClick={() => copyEmail(email, emailKey)}
+                                        className="text-zinc-400 hover:text-zinc-700 transition-colors text-xs"
+                                        title="Copy email"
+                                      >
+                                        {copiedEmail === emailKey ? '✓' : '📋'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                            <p className="text-xs text-zinc-400 italic mt-2">
+                              ⚠️ These are predicted formats, not verified. Try each one or confirm via LinkedIn.
+                            </p>
+                          </div>
+                        )}
 
                         {contact.messages && (
                           <>

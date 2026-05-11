@@ -107,6 +107,10 @@ export default function AIMatchPage() {
               style={{ backgroundColor: '#FF4D00' }}>
               🤖 AI Match
             </Link>
+            <Link href="/contact-finder"
+              className="text-zinc-400 hover:text-white text-sm font-semibold px-3 py-1.5 rounded-lg transition-colors">
+              🔍 Contact Finder
+            </Link>
           </nav>
         </div>
       </header>

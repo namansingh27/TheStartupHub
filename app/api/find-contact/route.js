@@ -10,6 +10,7 @@ export async function POST(request) {
     const job_description = formData.get('job_description') || ''
     const user_background_text = formData.get('user_background') || ''
     const resumeFile     = formData.get('resume')
+    const apply_url      = formData.get('apply_url') || ''
 
     const client   = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
     const SERP_KEY = process.env.SERPAPI_KEY
@@ -96,7 +97,31 @@ If no relevant contacts found, return: []`,
       return NextResponse.json({ contacts: [], personalised: false })
     }
 
-    // ── Step 4: Generate messages for each contact ─────────────────────────
+    // ── Step 4: Predict email formats ─────────────────────────────────────
+    function getCompanyDomain(name, url) {
+      if (url) {
+        try { return new URL(url).hostname.replace('www.', '') } catch {}
+      }
+      return name.toLowerCase().replace(/[^a-z0-9]/g, '') + '.com'
+    }
+
+    function predictEmails(fullName, domain) {
+      const parts = fullName.toLowerCase().trim().split(/\s+/)
+      const first = parts[0] || ''
+      const last  = parts[parts.length - 1] || ''
+      const fi    = first[0] || ''
+      if (!first || !domain) return []
+      const candidates = [
+        `${first}@${domain}`,
+        `${first}.${last}@${domain}`,
+        `${fi}${last}@${domain}`,
+      ]
+      return [...new Set(candidates)]
+    }
+
+    const domain = getCompanyDomain(company_name, apply_url)
+
+    // ── Step 5: Generate messages for each contact ─────────────────────────
     function cleanMessage(text) {
       return text
         .replace(/—/g, ' ')
@@ -208,6 +233,7 @@ Return as JSON only, no markdown:
 
     const result = contacts.map((contact, i) => ({
       ...contact,
+      predicted_emails: predictEmails(contact.name, domain),
       messages: messagesResults[i],
     }))
 

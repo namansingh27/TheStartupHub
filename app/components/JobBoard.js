@@ -238,11 +238,16 @@ export default function JobBoard({ jobs }) {
 
       {/* ── Header ── */}
       <header className="bg-black border-b border-[#FF4D00]" style={{ borderBottomWidth: 1 }}>
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 flex justify-end">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 flex justify-end gap-2">
           <Link href="/ai-match"
             className="flex items-center gap-1.5 text-sm font-bold px-3 py-1.5 rounded-lg text-white transition-colors hover:bg-orange-600"
             style={{ backgroundColor: '#FF4D00' }}>
             🤖 AI Match
+          </Link>
+          <Link href="/contact-finder"
+            className="flex items-center gap-1.5 text-sm font-bold px-3 py-1.5 rounded-lg text-white transition-colors hover:bg-orange-600"
+            style={{ backgroundColor: '#FF4D00' }}>
+            🔍 Contact Finder
           </Link>
         </div>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-12 text-center sm:text-left">
