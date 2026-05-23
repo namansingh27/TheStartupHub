@@ -27,7 +27,7 @@ const COMPANIES = [
   'intercom',
   'amplitude',
   'scaleai',
-  'hubspot',
+  'hubspotjobs',
   'squarespace',
   'cloudflare',
   'datadog',
@@ -35,6 +35,16 @@ const COMPANIES = [
   'twilio',
   'okta',
   'pagerduty',
+  'doordashusa',
+  'reddit',
+  'airbnb',
+  'pinterest',
+  'lyft',
+  'duolingo',
+  'gitlab',
+  'mongodb',
+  'databricks',
+  'snowflakecomputing',
 ]
 
 const ASHBY_COMPANIES = [
@@ -88,8 +98,11 @@ const NAME_OVERRIDES = {
   openai:      'OpenAI',
   pagerduty:   'PagerDuty',
   planetscale: 'PlanetScale',
-  hubspot:     'HubSpot',
+  hubspotjobs: 'HubSpot',
   squarespace: 'Squarespace',
+  doordashusa: 'DoorDash',
+  mongodb:     'MongoDB',
+  gitlab:      'GitLab',
   datadog:     'Datadog',
   cloudflare:  'Cloudflare',
   mixpanel:    'Mixpanel',
@@ -291,7 +304,20 @@ async function runGreenhousePipeline() {
       for (const job of jobs) await saveGreenhouseJob(job, company)
       total += jobs.length
     } catch (err) {
-      console.error(`  ${company}: failed — ${err.message}`)
+      if (err.response?.status === 404) {
+        console.log(`  ${company}: 404, retrying in 2s...`)
+        await new Promise(resolve => setTimeout(resolve, 2000))
+        try {
+          const jobs = await fetchGreenhouseJobs(company)
+          console.log(`  ${company}: ${jobs.length} jobs (retry succeeded)`)
+          for (const job of jobs) await saveGreenhouseJob(job, company)
+          total += jobs.length
+        } catch (retryErr) {
+          console.error(`  ${company}: failed — ${retryErr.message}`)
+        }
+      } else {
+        console.error(`  ${company}: failed — ${err.message}`)
+      }
     }
   }
 
