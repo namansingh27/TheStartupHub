@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { createClient } from '@supabase/supabase-js'
+import { applyRateLimit, withTimeout, logRateLimitViolation, getClientIP } from '@/lib/ratelimit'
 
 const INTL = [
   'brazil', 'canada', 'india', ' uk', 'united kingdom', 'israel',
@@ -25,12 +26,51 @@ function capByCompany(jobs, max = 3) {
 
 export async function POST(request) {
   try {
+    // ── RATE LIMITING & BOT PROTECTION ──────────────────────────────────────
+    const rateLimitResult = await applyRateLimit(request, 'ai-match')
+
+    if (!rateLimitResult.allowed) {
+      // Log violation for monitoring
+      await logRateLimitViolation(
+        'ai-match',
+        getClientIP(request),
+        request.headers.get('user-agent')
+      )
+
+      return NextResponse.json(
+        {
+          error: rateLimitResult.error || 'Rate limit exceeded. Try again later.',
+          limit: rateLimitResult.limit,
+          remaining: 0,
+          resetAt: rateLimitResult.reset,
+        },
+        { status: 429 }
+      )
+    }
+
+    // ── INPUT VALIDATION ────────────────────────────────────────────────────
     const formData  = await request.formData()
     const pdfFile   = formData.get('pdf')
     const textInput = formData.get('text')
 
     if ((!pdfFile || pdfFile.size === 0) && !textInput?.trim()) {
       return NextResponse.json({ error: 'No resume or description provided' }, { status: 400 })
+    }
+
+    // Validate PDF size (additional check beyond payload headers)
+    if (pdfFile && pdfFile.size > 10 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'PDF file too large. Maximum size is 10MB.' },
+        { status: 400 }
+      )
+    }
+
+    // Validate text length
+    if (textInput && textInput.length > 5000) {
+      return NextResponse.json(
+        { error: 'Text description too long. Maximum 5000 characters.' },
+        { status: 400 }
+      )
     }
 
     const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
@@ -59,11 +99,16 @@ Return ONLY raw JSON — no markdown, no code fences:
       profileContent = `Background:\n${textInput.trim()}\n\n${profilePrompt}`
     }
 
-    const profileResponse = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 512,
-      messages: [{ role: 'user', content: profileContent }],
-    })
+    // Wrap AI call with timeout (30 seconds)
+    const profileResponse = await withTimeout(
+      () => client.messages.create({
+        model: 'claude-sonnet-4-6',
+        max_tokens: 512,
+        messages: [{ role: 'user', content: profileContent }],
+      }),
+      30000,
+      'Profile extraction timed out. Please try again.'
+    )
 
     const profileRaw  = profileResponse.content[0].text.trim()
     const profileJson = profileRaw.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim()
@@ -140,11 +185,16 @@ Return ONLY a raw JSON array — no markdown, no code fences:
   }
 ]`
 
-    const matchResponse = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 2048,
-      messages: [{ role: 'user', content: matchPrompt }],
-    })
+    // Wrap AI call with timeout (45 seconds)
+    const matchResponse = await withTimeout(
+      () => client.messages.create({
+        model: 'claude-sonnet-4-6',
+        max_tokens: 2048,
+        messages: [{ role: 'user', content: matchPrompt }],
+      }),
+      45000,
+      'Job matching timed out. Please try again.'
+    )
 
     const matchRaw  = matchResponse.content[0].text.trim()
     const matchJson = matchRaw.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim()
@@ -158,7 +208,26 @@ Return ONLY a raw JSON array — no markdown, no code fences:
 
     return NextResponse.json({ matches: enriched, profile })
   } catch (err) {
-    console.error('[ai-match]', err)
-    return NextResponse.json({ error: err.message }, { status: 500 })
+    console.error('[ai-match] Error:', err)
+
+    // Return user-friendly error messages
+    if (err.message.includes('timed out')) {
+      return NextResponse.json(
+        { error: 'Request took too long to process. Please try with a shorter resume or description.' },
+        { status: 504 }
+      )
+    }
+
+    if (err.message.includes('API key')) {
+      return NextResponse.json(
+        { error: 'Service configuration error. Please contact support.' },
+        { status: 500 }
+      )
+    }
+
+    return NextResponse.json(
+      { error: 'Failed to process your request. Please try again.' },
+      { status: 500 }
+    )
   }
 }

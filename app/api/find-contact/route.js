@@ -1,9 +1,32 @@
 import axios from 'axios'
 import Anthropic from '@anthropic-ai/sdk'
 import { NextResponse } from 'next/server'
+import { applyRateLimit, withTimeout, logRateLimitViolation, getClientIP } from '@/lib/ratelimit'
 
 export async function POST(request) {
   try {
+    // ── RATE LIMITING & BOT PROTECTION ──────────────────────────────────────
+    const rateLimitResult = await applyRateLimit(request, 'find-contact')
+
+    if (!rateLimitResult.allowed) {
+      await logRateLimitViolation(
+        'find-contact',
+        getClientIP(request),
+        request.headers.get('user-agent')
+      )
+
+      return NextResponse.json(
+        {
+          error: rateLimitResult.error || 'Rate limit exceeded. Try again later.',
+          limit: rateLimitResult.limit,
+          remaining: 0,
+          resetAt: rateLimitResult.reset,
+        },
+        { status: 429 }
+      )
+    }
+
+    // ── INPUT VALIDATION ────────────────────────────────────────────────────
     const formData       = await request.formData()
     const company_name   = formData.get('company_name')
     const job_title      = formData.get('job_title')
@@ -11,6 +34,30 @@ export async function POST(request) {
     const user_background_text = formData.get('user_background') || ''
     const resumeFile     = formData.get('resume')
     const apply_url      = formData.get('apply_url') || ''
+
+    // Validate required fields
+    if (!company_name?.trim()) {
+      return NextResponse.json(
+        { error: 'Company name is required.' },
+        { status: 400 }
+      )
+    }
+
+    // Validate PDF size
+    if (resumeFile && resumeFile.size > 10 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'Resume file too large. Maximum size is 10MB.' },
+        { status: 400 }
+      )
+    }
+
+    // Validate text lengths
+    if (user_background_text && user_background_text.length > 5000) {
+      return NextResponse.json(
+        { error: 'Background text too long. Maximum 5000 characters.' },
+        { status: 400 }
+      )
+    }
 
     const client   = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
     const SERP_KEY = process.env.SERPAPI_KEY
@@ -22,23 +69,28 @@ export async function POST(request) {
       const buffer = await resumeFile.arrayBuffer()
       const base64 = Buffer.from(buffer).toString('base64')
 
-      const bgResponse = await client.messages.create({
-        model: 'claude-sonnet-4-6',
-        max_tokens: 400,
-        messages: [{
-          role: 'user',
-          content: [
-            {
-              type: 'document',
-              source: { type: 'base64', media_type: 'application/pdf', data: base64 },
-            },
-            {
-              type: 'text',
-              text: 'Extract the most relevant professional background from this resume in 3-4 sentences. Focus on: current or most recent job title, years of experience, 2-3 key technical skills, and the single most impressive achievement. Be specific and concise.',
-            },
-          ],
-        }],
-      })
+      // Wrap AI call with timeout (20 seconds)
+      const bgResponse = await withTimeout(
+        () => client.messages.create({
+          model: 'claude-sonnet-4-6',
+          max_tokens: 400,
+          messages: [{
+            role: 'user',
+            content: [
+              {
+                type: 'document',
+                source: { type: 'base64', media_type: 'application/pdf', data: base64 },
+              },
+              {
+                type: 'text',
+                text: 'Extract the most relevant professional background from this resume in 3-4 sentences. Focus on: current or most recent job title, years of experience, 2-3 key technical skills, and the single most impressive achievement. Be specific and concise.',
+              },
+            ],
+          }],
+        }),
+        20000,
+        'Resume processing timed out.'
+      )
       userBackground = bgResponse.content[0].text
     }
 
@@ -62,10 +114,12 @@ export async function POST(request) {
       .filter(r => r.title || r.snippet)
 
     // ── Step 3: Claude extracts contacts ───────────────────────────────────
-    const extractResponse = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 1024,
-      messages: [{
+    // Wrap AI call with timeout (30 seconds)
+    const extractResponse = await withTimeout(
+      () => client.messages.create({
+        model: 'claude-sonnet-4-6',
+        max_tokens: 1024,
+        messages: [{
         role: 'user',
         content: `From these Google search results for "${company_name}", extract hiring contacts. Focus on: recruiters, hiring managers, engineering managers, founders, CTOs, VPs of Engineering.
 
@@ -84,8 +138,11 @@ Return ONLY a JSON array, max 3 contacts, no markdown:
 ]
 
 If no relevant contacts found, return: []`,
-      }],
-    })
+        }],
+      }),
+      30000,
+      'Contact extraction timed out.'
+    )
 
     const extractRaw = extractResponse.content[0].text.trim()
       .replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim()
@@ -146,7 +203,8 @@ Use this background to make the messages highly personalised:
 
     const messagesResults = await Promise.all(
       contacts.map(contact =>
-        client.messages.create({
+        withTimeout(
+          () => client.messages.create({
           model: 'claude-sonnet-4-6',
           max_tokens: 1024,
           system: 'You write brutally concise cold outreach messages. No em dashes, no hyphens as punctuation, no markdown, no corporate language, no filler phrases.',
@@ -208,8 +266,11 @@ Return as JSON only, no markdown:
   "linkedin_message": "..."
 }`,
           }],
-        })
-          .then(r => {
+          }),
+          25000,
+          'Message generation timed out.'
+        )
+        .then(r => {
             const raw = r.content[0].text.trim()
               .replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim()
             const parsed = JSON.parse(raw)
@@ -239,7 +300,25 @@ Return as JSON only, no markdown:
 
     return NextResponse.json({ contacts: result, personalised: !!userBackground })
   } catch (err) {
-    console.error('[find-contact]', err)
-    return NextResponse.json({ error: err.message }, { status: 500 })
+    console.error('[find-contact] Error:', err)
+
+    if (err.message.includes('timed out')) {
+      return NextResponse.json(
+        { error: 'Request timed out. Please try again.' },
+        { status: 504 }
+      )
+    }
+
+    if (err.message.includes('SERP') || err.message.includes('search')) {
+      return NextResponse.json(
+        { error: 'Search service temporarily unavailable. Please try again.' },
+        { status: 503 }
+      )
+    }
+
+    return NextResponse.json(
+      { error: 'Failed to find contacts. Please try again.' },
+      { status: 500 }
+    )
   }
 }

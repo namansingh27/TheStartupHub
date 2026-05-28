@@ -116,7 +116,7 @@ async function runAIJobGenerator() {
 
   let totalJobs = 0
   let processedCompanies = 0
-  const batchSize = 5
+  const batchSize = 3
 
   for (let i = 0; i < companies.length; i += batchSize) {
     const batch = companies.slice(i, i + batchSize)
@@ -125,7 +125,7 @@ async function runAIJobGenerator() {
     processedCompanies += batch.length
     console.log(`Processed ${Math.min(i + batchSize, companies.length)}/${companies.length} companies`)
     if (i + batchSize < companies.length) {
-      await new Promise(r => setTimeout(r, 1000))
+      await new Promise(r => setTimeout(r, 3000))
     }
   }
 

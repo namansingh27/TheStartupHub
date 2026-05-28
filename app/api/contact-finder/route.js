@@ -1,6 +1,7 @@
 import axios from 'axios'
 import Anthropic from '@anthropic-ai/sdk'
 import { NextResponse } from 'next/server'
+import { applyRateLimit, withTimeout, logRateLimitViolation, getClientIP } from '@/lib/ratelimit'
 
 function getCompanyDomain(company) {
   if (company.includes('.')) {
@@ -47,11 +48,57 @@ function cleanMessage(text) {
 
 export async function POST(request) {
   try {
+    // ── RATE LIMITING & BOT PROTECTION ──────────────────────────────────────
+    const rateLimitResult = await applyRateLimit(request, 'contact-finder')
+
+    if (!rateLimitResult.allowed) {
+      await logRateLimitViolation(
+        'contact-finder',
+        getClientIP(request),
+        request.headers.get('user-agent')
+      )
+
+      return NextResponse.json(
+        {
+          error: rateLimitResult.error || 'Rate limit exceeded. Try again later.',
+          limit: rateLimitResult.limit,
+          remaining: 0,
+          resetAt: rateLimitResult.reset,
+        },
+        { status: 429 }
+      )
+    }
+
+    // ── INPUT VALIDATION ────────────────────────────────────────────────────
     const formData   = await request.formData()
     const company    = formData.get('company')    || ''
     const role       = formData.get('role')       || ''
     const background = formData.get('background') || ''
     const resumeFile = formData.get('resume')
+
+    // Validate required fields
+    if (!company?.trim()) {
+      return NextResponse.json(
+        { error: 'Company name is required.' },
+        { status: 400 }
+      )
+    }
+
+    // Validate PDF size
+    if (resumeFile && resumeFile.size > 10 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'Resume file too large. Maximum size is 10MB.' },
+        { status: 400 }
+      )
+    }
+
+    // Validate text lengths
+    if (background && background.length > 5000) {
+      return NextResponse.json(
+        { error: 'Background text too long. Maximum 5000 characters.' },
+        { status: 400 }
+      )
+    }
 
     const client   = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
     const SERP_KEY = process.env.SERPAPI_KEY
@@ -66,17 +113,22 @@ export async function POST(request) {
     if (resumeFile && resumeFile.size > 0) {
       const buffer = await resumeFile.arrayBuffer()
       const base64 = Buffer.from(buffer).toString('base64')
-      const bgResp = await client.messages.create({
-        model: 'claude-sonnet-4-6',
-        max_tokens: 400,
-        messages: [{
-          role: 'user',
-          content: [
-            { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64 } },
-            { type: 'text', text: 'Extract the most relevant professional background from this resume in 3-4 sentences. Focus on: current/most recent job title, years of experience, 2-3 key skills, and the single most impressive achievement. Be specific and concise.' },
-          ],
-        }],
-      })
+      // Wrap AI call with timeout (20 seconds)
+      const bgResp = await withTimeout(
+        () => client.messages.create({
+          model: 'claude-sonnet-4-6',
+          max_tokens: 400,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64 } },
+              { type: 'text', text: 'Extract the most relevant professional background from this resume in 3-4 sentences. Focus on: current/most recent job title, years of experience, 2-3 key skills, and the single most impressive achievement. Be specific and concise.' },
+            ],
+          }],
+        }),
+        20000,
+        'Resume processing timed out.'
+      )
       userBackground = bgResp.content[0].text
     }
 
@@ -100,10 +152,12 @@ export async function POST(request) {
       .filter(r => r.title || r.snippet)
 
     // ── Step 3: Claude extracts contacts ───────────────────────────────────
-    const extractResp = await client.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 1024,
-      messages: [{
+    // Wrap AI call with timeout (30 seconds)
+    const extractResp = await withTimeout(
+      () => client.messages.create({
+        model: 'claude-sonnet-4-6',
+        max_tokens: 1024,
+        messages: [{
         role: 'user',
         content: `From these Google search results for "${companyName}", extract up to 3 hiring contacts relevant to a ${searchRole} position. Focus on: recruiters, hiring managers, engineering managers, founders, CTOs, VPs of Engineering.
 
@@ -121,8 +175,11 @@ Return ONLY a raw JSON array, no markdown:
 ]
 
 If no contacts found, return: []`,
-      }],
-    })
+        }],
+      }),
+      30000,
+      'Contact extraction timed out.'
+    )
 
     const extractRaw = extractResp.content[0].text.trim()
       .replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim()
@@ -152,10 +209,12 @@ If no contacts found, return: []`,
           return { ...contact, linkedin_url: null, linkedin_verified: false }
         }
 
-        const verifyResp = await client.messages.create({
-          model: 'claude-sonnet-4-6',
-          max_tokens: 100,
-          messages: [{
+        // Wrap AI call with timeout (15 seconds)
+        const verifyResp = await withTimeout(
+          () => client.messages.create({
+            model: 'claude-sonnet-4-6',
+            max_tokens: 100,
+            messages: [{
             role: 'user',
             content: `Verify a LinkedIn profile for: ${contact.name}, ${contact.title} at ${companyName}.
 
@@ -169,8 +228,11 @@ Rules:
 - Do not return profiles from other companies
 
 Return ONLY the verified URL or the word null.`,
-          }],
-        }).catch(() => null)
+            }],
+          }),
+          15000,
+          'LinkedIn verification timed out.'
+        ).catch(() => null)
 
         const raw = verifyResp?.content[0]?.text?.trim()
           .replace(/^"|"$/g, '').replace(/\.$/, '') || 'null'
@@ -192,7 +254,8 @@ Return ONLY the verified URL or the word null.`,
 
     const messagesResults = await Promise.all(
       contacts.map(contact =>
-        client.messages.create({
+        withTimeout(
+          () => client.messages.create({
           model: 'claude-sonnet-4-6',
           max_tokens: 800,
           system: 'You write brutally concise cold outreach messages. No em dashes, no hyphens as punctuation, no markdown, no corporate language, no filler phrases.',
@@ -228,8 +291,11 @@ Return as JSON only, no markdown:
   "linkedin_message": "..."
 }`,
           }],
-        })
-          .then(r => {
+          }),
+          25000,
+          'Message generation timed out.'
+        )
+        .then(r => {
             const raw = r.content[0].text.trim()
               .replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim()
             const parsed = JSON.parse(raw)
@@ -265,7 +331,25 @@ Return as JSON only, no markdown:
       personalised: !!userBackground,
     })
   } catch (err) {
-    console.error('[contact-finder]', err)
-    return NextResponse.json({ error: err.message }, { status: 500 })
+    console.error('[contact-finder] Error:', err)
+
+    if (err.message.includes('timed out')) {
+      return NextResponse.json(
+        { error: 'Request timed out. Please try again.' },
+        { status: 504 }
+      )
+    }
+
+    if (err.message.includes('SERP') || err.message.includes('search')) {
+      return NextResponse.json(
+        { error: 'Search service temporarily unavailable. Please try again.' },
+        { status: 503 }
+      )
+    }
+
+    return NextResponse.json(
+      { error: 'Failed to find contacts. Please try again.' },
+      { status: 500 }
+    )
   }
 }
