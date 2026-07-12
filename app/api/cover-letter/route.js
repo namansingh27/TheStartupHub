@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { NextResponse } from 'next/server'
 import { applyRateLimit, withTimeout, logRateLimitViolation, getClientIP } from '@/lib/ratelimit'
+import { enforceUsage, commitUsage } from '@/lib/usage'
 
 function cleanCoverLetter(text) {
   return text
@@ -36,6 +37,15 @@ export async function POST(request) {
         },
         { status: 429 }
       )
+    }
+
+    // ── FREEMIUM GATE (auth + monthly usage) ────────────────────────────────
+    const gate = await enforceUsage('cover_letter')
+    if (!gate.ok) {
+      return new Response(gate.error, {
+        status: gate.status,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      })
     }
 
     // ── INPUT VALIDATION ────────────────────────────────────────────────────
@@ -130,6 +140,9 @@ Pull specific achievements and skills from the resume.`
     )
 
     const cleaned = cleanCoverLetter(response.content[0].text)
+
+    // Count this successful generation against the user's monthly quota.
+    await commitUsage(gate.userId, gate.feature, gate.uses)
 
     return new Response(cleaned, {
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },

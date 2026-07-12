@@ -2,6 +2,7 @@ import axios from 'axios'
 import Anthropic from '@anthropic-ai/sdk'
 import { NextResponse } from 'next/server'
 import { applyRateLimit, withTimeout, logRateLimitViolation, getClientIP } from '@/lib/ratelimit'
+import { enforceUsage, commitUsage } from '@/lib/usage'
 
 function getCompanyDomain(company) {
   if (company.includes('.')) {
@@ -67,6 +68,12 @@ export async function POST(request) {
         },
         { status: 429 }
       )
+    }
+
+    // ── FREEMIUM GATE (auth + monthly usage) ────────────────────────────────
+    const gate = await enforceUsage('contact_finder')
+    if (!gate.ok) {
+      return NextResponse.json({ error: gate.error }, { status: gate.status })
     }
 
     // ── INPUT VALIDATION ────────────────────────────────────────────────────
@@ -323,6 +330,9 @@ Return as JSON only, no markdown:
       cold_email:       messagesResults[i].cold_email,
       linkedin_message: messagesResults[i].linkedin_message,
     }))
+
+    // Count this successful search against the user's monthly quota.
+    await commitUsage(gate.userId, gate.feature, gate.uses)
 
     return NextResponse.json({
       company: companyName,

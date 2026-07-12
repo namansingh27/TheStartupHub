@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
+import { useAuth } from './AuthProvider'
 
 function cleanMessage(text) {
   if (!text) return ''
@@ -21,6 +22,7 @@ const CONFIDENCE_CLS = {
 }
 
 export default function FindContactModal({ job, onClose }) {
+  const { refreshProfile, openUpgrade, openAuth } = useAuth()
   const [phase,        setPhase]        = useState('form')
   const [formExpanded, setFormExpanded] = useState(true)
   const [background,   setBackground]   = useState('')
@@ -89,7 +91,11 @@ export default function FindContactModal({ job, onClose }) {
 
       const res  = await fetch('/api/find-contact', { method: 'POST', body: formData })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Search failed')
+      if (!res.ok) {
+        if (res.status === 401) { onClose(); openAuth('Sign up free to use AI features', 'signup'); return }
+        if (res.status === 403) { onClose(); openUpgrade(data.error); return }
+        throw new Error(data.error || 'Search failed')
+      }
 
       setContacts(data.contacts || [])
       setPersonalised(data.personalised || false)
@@ -97,6 +103,7 @@ export default function FindContactModal({ job, onClose }) {
       ;(data.contacts || []).forEach((_, i) => { tabs[i] = 'email' })
       setActiveTabs(tabs)
       setPhase('results')
+      refreshProfile()
     } catch (err) {
       setError(err.message)
       setPhase('results')

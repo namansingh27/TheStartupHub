@@ -4,6 +4,9 @@ import { useState, useMemo } from 'react'
 import Link from 'next/link'
 import CoverLetterModal from './CoverLetterModal'
 import FindContactModal from './FindContactModal'
+import UserMenu from './UserMenu'
+import { useAuth } from './AuthProvider'
+import { remainingFor } from '@/lib/features'
 
 const CATEGORIES = [
   { label: 'All', value: null },
@@ -180,6 +183,11 @@ export default function JobBoard({ jobs }) {
   const [coverLetterJob,  setCoverLetterJob]  = useState(null)
   const [findContactJob,  setFindContactJob]  = useState(null)
 
+  const { gate } = useAuth()
+
+  function handleCoverLetter(job) { if (gate('cover_letter')) setCoverLetterJob(job) }
+  function handleFindContact(job) { if (gate('find_contact')) setFindContactJob(job) }
+
   const usJobs = useMemo(() => {
     const base = jobs.filter(job => isUSOrRemoteJob(job.location))
     console.log('[StartupHub] Total jobs received:', jobs.length)
@@ -238,7 +246,7 @@ export default function JobBoard({ jobs }) {
 
       {/* ── Header ── */}
       <header className="bg-black border-b border-[#FF4D00]" style={{ borderBottomWidth: 1 }}>
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 flex justify-end gap-2">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 flex justify-end items-center gap-2">
           <Link href="/ai-match"
             className="flex items-center gap-1.5 text-sm font-bold px-3 py-1.5 rounded-lg text-white transition-colors hover:bg-orange-600"
             style={{ backgroundColor: '#FF4D00' }}>
@@ -249,6 +257,8 @@ export default function JobBoard({ jobs }) {
             style={{ backgroundColor: '#FF4D00' }}>
             🔍 Contact Finder
           </Link>
+          <div className="w-px h-6 bg-white/15 mx-1" />
+          <UserMenu />
         </div>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-12 text-center sm:text-left">
 
@@ -394,7 +404,7 @@ export default function JobBoard({ jobs }) {
         {/* ── Job grid ── */}
         {paginated.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
-            {paginated.map(job => <JobCard key={job.id} job={job} onCoverLetter={() => setCoverLetterJob(job)} onFindContact={() => setFindContactJob(job)} />)}
+            {paginated.map(job => <JobCard key={job.id} job={job} onCoverLetter={() => handleCoverLetter(job)} onFindContact={() => handleFindContact(job)} />)}
           </div>
         ) : (
           <div className="text-center py-24">
@@ -524,6 +534,21 @@ function CompanyLogo({ logoUrl, companyName }) {
   )
 }
 
+// Renders the "(N remaining)" / "Upgrade for more" suffix on a gated button.
+function UsageSuffix({ featureKey }) {
+  const { user, profile } = useAuth()
+  if (!user || profile?.plan === 'pro') return null
+  const remaining = remainingFor(profile, featureKey)
+  if (remaining <= 0) {
+    return <span className="block text-[10px] font-black text-red-500 leading-tight">Upgrade for more</span>
+  }
+  return (
+    <span className="block text-[10px] font-bold text-zinc-400 leading-tight">
+      {remaining} remaining
+    </span>
+  )
+}
+
 function JobCard({ job, onCoverLetter, onFindContact }) {
   const companyName = job.company_name || job.companies?.name || '—'
   const logoUrl     = job.companies?.logo_url
@@ -554,17 +579,19 @@ function JobCard({ job, onCoverLetter, onFindContact }) {
         <div className="flex flex-wrap shrink-0 gap-2">
           <button
             onClick={onCoverLetter}
-            className="px-4 py-2 text-xs font-black rounded-lg border-2 border-[#FF4D00]
-              text-[#FF4D00] hover:bg-orange-50 active:scale-95 transition-all whitespace-nowrap"
+            className="px-4 py-1.5 text-xs font-black rounded-lg border-2 border-[#FF4D00]
+              text-[#FF4D00] hover:bg-orange-50 active:scale-95 transition-all whitespace-nowrap text-center"
           >
-            Cover Letter
+            ✨ Cover Letter
+            <UsageSuffix featureKey="cover_letter" />
           </button>
           <button
             onClick={onFindContact}
-            className="px-4 py-2 text-xs font-black rounded-lg border-2 border-[#FF4D00]
-              text-[#FF4D00] hover:bg-orange-50 active:scale-95 transition-all whitespace-nowrap"
+            className="px-4 py-1.5 text-xs font-black rounded-lg border-2 border-[#FF4D00]
+              text-[#FF4D00] hover:bg-orange-50 active:scale-95 transition-all whitespace-nowrap text-center"
           >
             🔍 Find Contact
+            <UsageSuffix featureKey="find_contact" />
           </button>
           <a
             href={job.apply_url}

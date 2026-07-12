@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { createClient } from '@supabase/supabase-js'
 import { applyRateLimit, withTimeout, logRateLimitViolation, getClientIP } from '@/lib/ratelimit'
+import { enforceUsage, commitUsage } from '@/lib/usage'
 
 const INTL = [
   'brazil', 'canada', 'india', ' uk', 'united kingdom', 'israel',
@@ -46,6 +47,12 @@ export async function POST(request) {
         },
         { status: 429 }
       )
+    }
+
+    // ── FREEMIUM GATE (auth + monthly usage) ────────────────────────────────
+    const gate = await enforceUsage('ai_match')
+    if (!gate.ok) {
+      return NextResponse.json({ error: gate.error }, { status: gate.status })
     }
 
     // ── INPUT VALIDATION ────────────────────────────────────────────────────
@@ -205,6 +212,9 @@ Return ONLY a raw JSON array — no markdown, no code fences:
       ...m,
       apply_url: jobsMap[String(m.job_id)]?.apply_url || '#',
     }))
+
+    // Count this successful match against the user's monthly quota.
+    await commitUsage(gate.userId, gate.feature, gate.uses)
 
     return NextResponse.json({ matches: enriched, profile })
   } catch (err) {

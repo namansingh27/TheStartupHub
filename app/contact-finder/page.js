@@ -2,6 +2,9 @@
 
 import { useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
+import UserMenu from '../components/UserMenu'
+import { useAuth } from '../components/AuthProvider'
+import { remainingFor } from '@/lib/features'
 
 const CONFIDENCE_CLS = {
   high:   'bg-green-100 text-green-700',
@@ -28,6 +31,7 @@ const LOADING_STEPS = [
 ]
 
 export default function ContactFinderPage() {
+  const { user, profile, gate, refreshProfile, openUpgrade, openAuth } = useAuth()
   const [company,      setCompany]      = useState('')
   const [role,         setRole]         = useState('')
   const [background,   setBackground]   = useState('')
@@ -77,6 +81,7 @@ export default function ContactFinderPage() {
 
   async function handleSubmit() {
     if (!company.trim()) { setError('Please enter a company name or website.'); return }
+    if (!gate('contact_finder')) return
     setError(''); setLoading(true); setResults(null)
 
     const timers = LOADING_STEPS.map(({ ms, text }) =>
@@ -92,13 +97,18 @@ export default function ContactFinderPage() {
 
       const res  = await fetch('/api/contact-finder', { method: 'POST', body: fd })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Search failed')
+      if (!res.ok) {
+        if (res.status === 401) { openAuth('Sign up free to use AI features', 'signup'); return }
+        if (res.status === 403) { openUpgrade(data.error); return }
+        throw new Error(data.error || 'Search failed')
+      }
 
       saveRecentSearch(data.company || company.trim())
       setResults(data)
       const tabs = {}
       ;(data.contacts || []).forEach((_, i) => { tabs[i] = 'email' })
       setActiveTabs(tabs)
+      refreshProfile()
     } catch (err) {
       setError(err.message)
     } finally {
@@ -161,6 +171,8 @@ export default function ContactFinderPage() {
               style={{ backgroundColor: '#FF4D00' }}>
               🔍 Contact Finder
             </Link>
+            <div className="w-px h-6 bg-white/15 mx-1" />
+            <UserMenu />
           </nav>
         </div>
       </header>
@@ -290,6 +302,16 @@ export default function ContactFinderPage() {
             >
               Find Contacts →
             </button>
+            {user && profile?.plan !== 'pro' && (
+              <p className={`mt-3 text-center text-xs font-bold ${remainingFor(profile, 'contact_finder') <= 0 ? 'text-red-500' : 'text-zinc-400'}`}>
+                {remainingFor(profile, 'contact_finder') <= 0
+                  ? 'No free searches left this month — upgrade for more'
+                  : `${remainingFor(profile, 'contact_finder')} free ${remainingFor(profile, 'contact_finder') === 1 ? 'search' : 'searches'} remaining this month`}
+              </p>
+            )}
+            {!user && (
+              <p className="mt-3 text-center text-xs font-semibold text-zinc-400">Sign up free to get 2 contact searches a month</p>
+            )}
           </div>
         )}
 

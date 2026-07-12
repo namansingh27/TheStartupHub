@@ -2,6 +2,7 @@ import axios from 'axios'
 import Anthropic from '@anthropic-ai/sdk'
 import { NextResponse } from 'next/server'
 import { applyRateLimit, withTimeout, logRateLimitViolation, getClientIP } from '@/lib/ratelimit'
+import { enforceUsage, commitUsage } from '@/lib/usage'
 
 export async function POST(request) {
   try {
@@ -24,6 +25,12 @@ export async function POST(request) {
         },
         { status: 429 }
       )
+    }
+
+    // ── FREEMIUM GATE (auth + monthly usage) ────────────────────────────────
+    const gate = await enforceUsage('find_contact')
+    if (!gate.ok) {
+      return NextResponse.json({ error: gate.error }, { status: gate.status })
     }
 
     // ── INPUT VALIDATION ────────────────────────────────────────────────────
@@ -297,6 +304,9 @@ Return as JSON only, no markdown:
       predicted_emails: predictEmails(contact.name, domain),
       messages: messagesResults[i],
     }))
+
+    // Count this successful lookup against the user's monthly quota.
+    await commitUsage(gate.userId, gate.feature, gate.uses)
 
     return NextResponse.json({ contacts: result, personalised: !!userBackground })
   } catch (err) {

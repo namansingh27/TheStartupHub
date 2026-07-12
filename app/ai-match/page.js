@@ -2,6 +2,9 @@
 
 import { useState, useRef } from 'react'
 import Link from 'next/link'
+import UserMenu from '../components/UserMenu'
+import { useAuth } from '../components/AuthProvider'
+import { remainingFor } from '@/lib/features'
 
 function MatchScoreRing({ score }) {
   const r = 22
@@ -27,6 +30,7 @@ function MatchScoreRing({ score }) {
 }
 
 export default function AIMatchPage() {
+  const { user, profile, gate, refreshProfile, openUpgrade, openAuth } = useAuth()
   const [file,       setFile]       = useState(null)
   const [text,       setText]       = useState('')
   const [isDragging, setIsDragging] = useState(false)
@@ -54,6 +58,8 @@ export default function AIMatchPage() {
       setError('Upload a resume or describe your background below.')
       return
     }
+    if (!gate('ai_match')) return
+
     setLoading(true); setMatches(null); setError('')
     setLoadingMsg(file ? 'Reading your resume…' : 'Analysing your background…')
 
@@ -66,14 +72,22 @@ export default function AIMatchPage() {
       setLoadingMsg('Claude is finding your best matches…')
       const res  = await fetch('/api/ai-match', { method: 'POST', body: fd })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Something went wrong.')
+      if (!res.ok) {
+        if (res.status === 401) { openAuth('Sign up free to use AI features', 'signup'); return }
+        if (res.status === 403) { openUpgrade(data.error); return }
+        throw new Error(data.error || 'Something went wrong.')
+      }
       setMatches(data.matches)
+      refreshProfile()
     } catch (err) {
       setError(err.message)
     } finally {
       setLoading(false); setLoadingMsg('')
     }
   }
+
+  const aiMatchRemaining = remainingFor(profile, 'ai_match')
+  const showRemaining = user && profile?.plan !== 'pro'
 
   return (
     <div className="min-h-screen bg-zinc-50 font-sans">
@@ -111,6 +125,8 @@ export default function AIMatchPage() {
               className="text-zinc-400 hover:text-white text-sm font-semibold px-3 py-1.5 rounded-lg transition-colors">
               🔍 Contact Finder
             </Link>
+            <div className="w-px h-6 bg-white/15 mx-1" />
+            <UserMenu />
           </nav>
         </div>
       </header>
@@ -198,7 +214,7 @@ export default function AIMatchPage() {
               <p className="mt-4 text-sm font-semibold text-red-500 text-center">{error}</p>
             )}
 
-            <div className="mt-6 flex justify-center">
+            <div className="mt-6 flex flex-col items-center gap-2">
               <button
                 onClick={handleSubmit}
                 className="px-8 py-3.5 text-white font-black text-base rounded-xl transition-all hover:bg-orange-600 active:scale-95"
@@ -206,6 +222,16 @@ export default function AIMatchPage() {
               >
                 Find My Matches →
               </button>
+              {showRemaining && (
+                <p className={`text-xs font-bold ${aiMatchRemaining <= 0 ? 'text-red-500' : 'text-zinc-400'}`}>
+                  {aiMatchRemaining <= 0
+                    ? 'No free AI matches left this month — upgrade for more'
+                    : `${aiMatchRemaining} free AI ${aiMatchRemaining === 1 ? 'match' : 'matches'} remaining this month`}
+                </p>
+              )}
+              {!user && (
+                <p className="text-xs font-semibold text-zinc-400">Sign up free to get 3 AI matches a month</p>
+              )}
             </div>
           </div>
         )}

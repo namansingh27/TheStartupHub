@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react'
 import { Document, Packer, Paragraph, TextRun } from 'docx'
+import { useAuth } from './AuthProvider'
 
 function clean(letter) {
   return letter
@@ -17,6 +18,7 @@ function clean(letter) {
 }
 
 export default function CoverLetterModal({ job, onClose }) {
+  const { refreshProfile, openUpgrade, openAuth } = useAuth()
   const [file,        setFile]        = useState(null)
   const [background,  setBackground]  = useState('')
   const [isDragging,  setIsDragging]  = useState(false)
@@ -100,7 +102,12 @@ export default function CoverLetterModal({ job, onClose }) {
 
     try {
       const res = await fetch('/api/cover-letter', { method: 'POST', body: fd })
-      if (!res.ok) throw new Error('Failed to generate')
+      if (!res.ok) {
+        const msg = await res.text()
+        if (res.status === 401) { onClose(); openAuth('Sign up free to use AI features', 'signup'); return }
+        if (res.status === 403) { onClose(); openUpgrade(msg); return }
+        throw new Error(msg || 'Failed to generate')
+      }
       const reader  = res.body.getReader()
       const decoder = new TextDecoder()
       let text = ''
@@ -111,6 +118,7 @@ export default function CoverLetterModal({ job, onClose }) {
       }
       setCoverLetter(clean(text))
       setCollapsed(true)
+      refreshProfile()
     } catch {
       setCoverLetter('Something went wrong. Please try again.')
     } finally {
