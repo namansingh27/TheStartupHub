@@ -2,14 +2,25 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { getSupabaseBrowser } from '@/lib/supabase-browser'
+import { createBrowserClient } from '@supabase/ssr'
+import { useAuth } from '../../components/AuthProvider'
 
 export default function ResetPasswordPage() {
-  const supabase = getSupabaseBrowser()
+  const { openAuth } = useAuth()
+
+  // A dedicated client with detectSessionInUrl:false so the SDK does NOT try to
+  // auto-exchange a PKCE ?code= (the source of "PKCE code verifier not found in
+  // storage"). We verify the recovery token manually below.
+  const [supabase] = useState(() =>
+    createBrowserClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL,
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+      { auth: { detectSessionInUrl: false } }
+    )
+  )
 
   // verifying → ready → done, or → invalid
   const [phase, setPhase] = useState('verifying')
-  const [invalidMsg, setInvalidMsg] = useState('Invalid or expired reset link')
 
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -19,65 +30,46 @@ export default function ResetPasswordPage() {
 
   useEffect(() => {
     let active = true
-    let settled = false
-
-    const ready = () => { settled = true; if (active) setPhase('ready') }
-    const invalid = (msg) => { if (active && !settled) { setInvalidMsg(msg); setPhase('invalid') } }
-
-    // Fires when the SDK detects the recovery link and establishes a session.
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'PASSWORD_RECOVERY') ready()
-    })
 
     async function verify() {
-      const url = new URL(window.location.href)
-      const hash = new URLSearchParams(url.hash.replace(/^#/, ''))
-      const type = url.searchParams.get('type') || hash.get('type')
-      const code = url.searchParams.get('code')
-      const accessToken = hash.get('access_token')
-      const errorDescription =
-        url.searchParams.get('error_description') || hash.get('error_description')
-
-      if (errorDescription) {
-        invalid(decodeURIComponent(errorDescription.replace(/\+/g, ' ')))
-        return
-      }
-
-      // A genuine recovery link carries type=recovery (implicit hash) or a PKCE code.
-      const isRecoveryLink = type === 'recovery' || !!code || !!accessToken
-      if (!isRecoveryLink) {
-        // Give a possible PASSWORD_RECOVERY event a brief chance, otherwise reject.
-        setTimeout(() => invalid('Invalid or expired reset link'), 500)
-        return
-      }
-
       try {
-        // detectSessionInUrl may have already established the recovery session.
-        const { data: current } = await supabase.auth.getSession()
-        if (current.session) { ready(); return }
+        // 1. token_hash format (verifyOtp) — works cross-device, no PKCE verifier.
+        const params = new URLSearchParams(window.location.search)
+        const tokenHash = params.get('token_hash')
+        const type = params.get('type')
 
-        // PKCE flow: exchange the code (only if the SDK hasn't already).
-        if (code) {
-          const { error } = await supabase.auth.exchangeCodeForSession(code)
+        if (tokenHash && type === 'recovery') {
+          const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: 'recovery' })
           if (error) throw error
-          ready()
+          if (active) setPhase('ready')
           return
         }
 
-        // Implicit hash flow: wait briefly for the SDK to set the session.
-        setTimeout(async () => {
-          if (!active || settled) return
-          const { data: retry } = await supabase.auth.getSession()
-          if (retry.session) ready()
-          else invalid('Invalid or expired reset link')
-        }, 700)
-      } catch (err) {
-        invalid(err?.message || 'Invalid or expired reset link')
+        // 2. Implicit hash fragment (#access_token=…&type=recovery).
+        const hashParams = new URLSearchParams(window.location.hash.substring(1))
+        const accessToken = hashParams.get('access_token')
+        const refreshToken = hashParams.get('refresh_token')
+        const hashType = hashParams.get('type')
+
+        if (accessToken && hashType === 'recovery') {
+          const { error } = await supabase.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          })
+          if (error) throw error
+          if (active) setPhase('ready')
+          return
+        }
+
+        // 3. Neither format present → invalid link.
+        if (active) setPhase('invalid')
+      } catch {
+        if (active) setPhase('invalid')
       }
     }
 
     verify()
-    return () => { active = false; subscription.unsubscribe() }
+    return () => { active = false }
   }, [supabase])
 
   async function handleSubmit(e) {
@@ -94,11 +86,15 @@ export default function ResetPasswordPage() {
       setPhase('done')
       // Clear the temporary recovery session so the next login is fresh.
       await supabase.auth.signOut()
-      setTimeout(() => { window.location.href = '/' }, 1800)
+      setTimeout(() => { window.location.href = '/' }, 2000)
     } catch (err) {
       setFormError(err?.message || 'Could not update password. Please try again.')
       setSaving(false)
     }
+  }
+
+  function requestNewLink() {
+    openAuth('Enter your email and tap “Forgot password?” to get a new link.', 'signin')
   }
 
   return (
@@ -130,24 +126,27 @@ export default function ResetPasswordPage() {
           {phase === 'invalid' && (
             <div className="text-center py-6">
               <p className="text-4xl mb-3">⚠️</p>
-              <h1 className="text-xl font-black text-zinc-900">{invalidMsg}</h1>
-              <p className="text-sm text-zinc-500 mt-2">
-                This password reset link is invalid or has expired. Please request a new one.
-              </p>
-              <Link
-                href="/"
+              <h1 className="text-xl font-black text-zinc-900">Invalid or expired reset link.</h1>
+              <p className="text-sm text-zinc-500 mt-2">Please request a new one.</p>
+              <button
+                onClick={requestNewLink}
                 className="inline-block mt-6 px-6 py-3 text-white font-black text-sm rounded-lg transition-colors hover:bg-orange-600"
                 style={{ backgroundColor: '#FF4D00' }}
               >
-                Back to StartupHub
-              </Link>
+                Request new reset link
+              </button>
+              <div className="mt-3">
+                <Link href="/" className="text-xs font-bold text-zinc-400 hover:text-zinc-600 transition-colors">
+                  Back to StartupHub
+                </Link>
+              </div>
             </div>
           )}
 
           {phase === 'done' && (
             <div className="text-center py-6">
               <p className="text-4xl mb-3">✅</p>
-              <h1 className="text-xl font-black text-zinc-900">Password updated!</h1>
+              <h1 className="text-xl font-black text-zinc-900">Password updated successfully!</h1>
               <p className="text-sm text-zinc-500 mt-2">
                 Redirecting you home — sign in with your new password.
               </p>

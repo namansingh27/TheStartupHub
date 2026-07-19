@@ -25,13 +25,30 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Email is required.' }, { status: 400 })
     }
 
-    const { data } = await supabaseServer
+    const { data: profile } = await supabaseServer
       .from('profiles')
-      .select('email')
+      .select('id, email')
       .eq('email', email.toLowerCase().trim())
       .maybeSingle()
 
-    return NextResponse.json({ exists: !!data })
+    if (!profile) {
+      return NextResponse.json({ exists: false })
+    }
+
+    // Determine the account's sign-in provider. profiles.id === auth.users.id,
+    // so getUserById is exact (listUsers is paginated and can't reliably find
+    // a user by email). If the user has an email/password identity, password
+    // reset works; otherwise it's an OAuth-only account (e.g. Google).
+    let provider = 'email'
+    const { data: userData } = await supabaseServer.auth.admin.getUserById(profile.id)
+    const identities = userData?.user?.identities || []
+    const hasPassword = identities.some((i) => i.provider === 'email')
+    if (!hasPassword) {
+      const oauth = identities.find((i) => i.provider !== 'email')
+      provider = oauth?.provider || userData?.user?.app_metadata?.provider || 'email'
+    }
+
+    return NextResponse.json({ exists: true, provider })
   } catch (err) {
     console.error('[check-email] Error:', err)
     return NextResponse.json({ error: 'Could not verify email.' }, { status: 500 })

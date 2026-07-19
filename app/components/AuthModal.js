@@ -124,7 +124,13 @@ export default function AuthModal({ initialTab = 'signin', message = '', onClose
         return
       }
 
-      // 2. Send the reset link to our dedicated reset-password page.
+      // 2. Google-linked accounts have no password — point them at Google instead.
+      if (result.provider === 'google') {
+        setNotice("This email is linked to a Google account. Please sign in using the Continue with Google button instead. You don't need a password.")
+        return
+      }
+
+      // 3. Email/password account — send the reset link to our reset page.
       const { error } = await supabase.auth.resetPasswordForEmail(target, {
         redirectTo: typeof window !== 'undefined' ? `${window.location.origin}/auth/reset-password` : undefined,
       })
@@ -290,6 +296,12 @@ export default function AuthModal({ initialTab = 'signin', message = '', onClose
             <GoogleIcon />
             Continue with Google
           </button>
+
+          {!isSignUp && (
+            <p className="text-center text-xs text-zinc-400 mt-2.5">
+              Previously signed in with Google? Use the button above.
+            </p>
+          )}
 
           <p className="text-center text-sm text-zinc-500 mt-5">
             {isSignUp ? (
