@@ -29,24 +29,17 @@ export default function UserMenu() {
   }
 
   // ── Logged out ────────────────────────────────────────────────────────────
+  // Single outline button. The modal opens on the Sign In tab and exposes a
+  // "Don't have an account? Sign up" link to reach the Sign Up tab.
   if (!user) {
     return (
-      <div className="flex items-center gap-2">
-        <button
-          onClick={() => openAuth('', 'signin')}
-          className="text-sm font-bold px-3.5 py-1.5 rounded-lg border-2 transition-colors hover:bg-[#FF4D00] hover:text-white"
-          style={{ borderColor: '#FF4D00', color: '#FF4D00' }}
-        >
-          Sign In
-        </button>
-        <button
-          onClick={() => openAuth('', 'signup')}
-          className="text-sm font-bold px-3.5 py-1.5 rounded-lg text-white transition-colors hover:bg-orange-600"
-          style={{ backgroundColor: '#FF4D00' }}
-        >
-          Sign Up
-        </button>
-      </div>
+      <button
+        onClick={() => openAuth('', 'signin')}
+        className="text-sm font-bold px-4 py-1.5 rounded-lg border-2 transition-colors hover:bg-orange-50"
+        style={{ borderColor: '#FF4D00', color: '#FF4D00' }}
+      >
+        Sign In
+      </button>
     )
   }
 
@@ -64,10 +57,10 @@ export default function UserMenu() {
         className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full border border-white/15 hover:border-white/30 transition-colors"
       >
         {avatarUrl ? (
-          <img src={avatarUrl} alt="" className="w-7 h-7 rounded-full object-cover" />
+          <img src={avatarUrl} alt="" className="w-8 h-8 rounded-full object-cover" />
         ) : (
           <span
-            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-black text-white"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-black text-white"
             style={{ backgroundColor: avatarColor(displayName) }}
           >
             {initial}
@@ -99,7 +92,7 @@ export default function UserMenu() {
             My Profile
           </Link>
           <Link
-            href="/profile"
+            href="/usage"
             onClick={() => setOpen(false)}
             className="block px-4 py-2.5 text-sm font-semibold text-zinc-700 hover:bg-zinc-50 transition-colors"
           >

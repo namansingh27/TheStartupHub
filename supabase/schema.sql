@@ -18,19 +18,33 @@ create table if not exists profiles (
 );
 
 -- Auto-create a profile row whenever a new auth user signs up.
-create or replace function handle_new_user()
-returns trigger as $$
+--
+-- IMPORTANT: `set search_path = ''` + fully-qualified `public.profiles` is
+-- required. SECURITY DEFINER functions run with a restricted search path, so an
+-- unqualified table name fails with "Database error saving new user" and the
+-- whole signup is rolled back. The EXCEPTION block guarantees a profile hiccup
+-- can never block authentication.
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
-  insert into profiles (id, email, full_name, avatar_url)
+  insert into public.profiles (id, email, full_name, avatar_url)
   values (
     new.id,
     new.email,
     new.raw_user_meta_data->>'full_name',
     new.raw_user_meta_data->>'avatar_url'
-  );
+  )
+  on conflict (id) do nothing;
+  return new;
+exception when others then
+  raise warning 'handle_new_user failed for %: %', new.id, sqlerrm;
   return new;
 end;
-$$ language plpgsql security definer;
+$$;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created

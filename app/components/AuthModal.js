@@ -23,7 +23,7 @@ export default function AuthModal({ initialTab = 'signin', message = '', onClose
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(null)
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
@@ -33,50 +33,68 @@ export default function AuthModal({ initialTab = 'signin', message = '', onClose
   }, [onClose])
 
   function switchTab(next) {
-    setTab(next); setError(''); setNotice('')
+    setTab(next); setError(null); setNotice('')
   }
 
   async function handleSignUp(e) {
     e.preventDefault()
-    setError(''); setNotice('')
+    setError(null); setNotice('')
     if (!fullName.trim()) { setError('Please enter your full name.'); return }
     if (password.length < 8) { setError('Password must be at least 8 characters.'); return }
 
     setLoading(true)
-    const { data, error } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-      options: {
-        data: { full_name: fullName.trim() },
-        emailRedirectTo: typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined,
-      },
-    })
-    setLoading(false)
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: {
+          data: { full_name: fullName.trim() },
+          emailRedirectTo: typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined,
+        },
+      })
 
-    if (error) { setError(error.message); return }
-    // If email confirmation is required, there's no active session yet.
-    if (!data.session) {
-      setNotice('Check your email to confirm your account, then sign in.')
-      return
+      if (error) { setError(error.message || 'Sign up failed. Please try again.'); return }
+
+      // When confirmations are on, Supabase returns an obfuscated user with an
+      // empty identities array if the email is already registered.
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        setError('Email already in use. Try signing in instead.')
+        return
+      }
+
+      // If email confirmation is required, there's no active session yet.
+      if (!data.session) {
+        setNotice('Account created! Please check your email to confirm your account before signing in.')
+        return
+      }
+      onClose()
+    } catch (err) {
+      setError(err?.message || 'Something went wrong. Please try again.')
+    } finally {
+      setLoading(false)
     }
-    onClose()
   }
 
   async function handleSignIn(e) {
     e.preventDefault()
-    setError(''); setNotice('')
+    setError(null); setNotice('')
     setLoading(true)
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    })
-    setLoading(false)
-    if (error) { setError(error.message); return }
-    onClose()
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      })
+      if (error) { setError(error.message || 'Sign in failed. Please try again.'); return }
+      onClose()
+    } catch (err) {
+      setError(err?.message || 'Something went wrong. Please try again.')
+    } finally {
+      setLoading(false)
+    }
   }
 
   async function handleGoogle() {
-    setError('')
+    setError(null)
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -87,13 +105,36 @@ export default function AuthModal({ initialTab = 'signin', message = '', onClose
   }
 
   async function handleForgotPassword() {
-    setError(''); setNotice('')
-    if (!email.trim()) { setError('Enter your email above first, then click reset.'); return }
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined,
-    })
-    if (error) { setError(error.message); return }
-    setNotice('Password reset link sent — check your email.')
+    setError(null); setNotice('')
+    const target = email.trim()
+    if (!target) { setError('Enter your email above first, then click reset.'); return }
+
+    setLoading(true)
+    try {
+      // 1. Only send a reset link if the email is actually registered.
+      const res = await fetch('/api/check-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: target }),
+      })
+      const result = await res.json()
+      if (!res.ok) { setError(result.error || 'Could not verify email. Please try again.'); return }
+      if (!result.exists) {
+        setError('No account found with this email address. Please sign up first.')
+        return
+      }
+
+      // 2. Send the reset link to our dedicated reset-password page.
+      const { error } = await supabase.auth.resetPasswordForEmail(target, {
+        redirectTo: typeof window !== 'undefined' ? `${window.location.origin}/auth/reset-password` : undefined,
+      })
+      if (error) { setError(error.message || 'Could not send reset email.'); return }
+      setNotice('Password reset link sent — check your email.')
+    } catch (err) {
+      setError(err?.message || 'Something went wrong. Please try again.')
+    } finally {
+      setLoading(false)
+    }
   }
 
   const isSignUp = tab === 'signup'
@@ -216,7 +257,11 @@ export default function AuthModal({ initialTab = 'signin', message = '', onClose
               </div>
             )}
 
-            {error && <p className="text-sm font-semibold text-red-500">{error}</p>}
+            {error && (
+              <p className="text-sm font-semibold text-red-500">
+                {typeof error === 'string' ? error : (error?.message || String(error))}
+              </p>
+            )}
             {notice && <p className="text-sm font-semibold text-green-600">{notice}</p>}
 
             <button
