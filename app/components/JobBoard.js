@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import CoverLetterModal from './CoverLetterModal'
 import FindContactModal from './FindContactModal'
@@ -77,100 +77,7 @@ const SOURCE_INFO = {
   ai_generated: { label: null,    cls: '' },
 }
 
-const PER_PAGE = 20
-
-function isUSOrRemoteJob(location) {
-  if (!location || location.trim() === '') return true
-
-  const loc = location.toLowerCase()
-
-  const internationalKeywords = [
-    'india', 'bengaluru', 'mumbai', 'delhi', 'hyderabad', 'pune',
-    'canada', 'toronto', 'vancouver', 'montreal', ' bc ', 'ontario',
-    'british columbia', 'alberta', 'quebec', 'nova scotia', 'manitoba',
-    'saskatchewan', 'newfoundland', 'prince edward island', 'new brunswick',
-    'yukon', 'nunavut', 'northwest territories',
-    'uk', 'united kingdom', 'london', 'manchester', 'edinburgh',
-    'israel', 'tel aviv', 'philippines', 'manila',
-    'japan', 'tokyo', 'singapore', 'australia', 'sydney', 'melbourne',
-    'germany', 'berlin', 'munich', 'france', 'paris',
-    'netherlands', 'amsterdam', 'ireland', 'dublin',
-    'brazil', 'mexico', 'spain', 'madrid', 'barcelona',
-    'poland', 'warsaw', 'czech', 'prague', 'romania',
-    'sweden', 'stockholm', 'denmark', 'copenhagen',
-    'norway', 'oslo', 'finland', 'helsinki', 'belgium',
-    'portugal', 'lisbon', 'italy', 'rome', 'milan',
-    'switzerland', 'zurich', 'austria', 'vienna',
-    'turkey', 'istanbul', 'uae', 'dubai', 'egypt',
-    'south africa', 'nigeria', 'kenya', 'pakistan',
-    'emea', 'apac', 'latam', 'europe', 'worldwide', 'global',
-  ]
-
-  for (const keyword of internationalKeywords) {
-    if (loc.includes(keyword)) return false
-  }
-
-  return true
-}
-
-const SOURCE_ORDER = ['greenhouse', 'ashby', 'yc', 'ai_generated']
-
-function interleaveBySource(jobs) {
-  // Sort all jobs globally newest-first
-  const sorted = [...jobs].sort((a, b) => {
-    const da = a.posted_at ? new Date(a.posted_at).getTime() : 0
-    const db = b.posted_at ? new Date(b.posted_at).getTime() : 0
-    return db - da
-  })
-
-  // Build per-source queues (inherit global date order)
-  const buckets = new Map()
-  for (const src of SOURCE_ORDER) buckets.set(src, [])
-  for (const job of sorted) {
-    const key = SOURCE_ORDER.includes(job.source) ? job.source : SOURCE_ORDER[0]
-    buckets.get(key).push(job)
-  }
-
-  const queues = SOURCE_ORDER.map(src => buckets.get(src)).filter(q => q.length > 0)
-  const ptrs   = new Array(queues.length).fill(0)
-  const result = []
-  let lastQ = -1, streak = 0
-  const MAX_STREAK = 2  // max consecutive picks from the same source
-
-  while (result.length < sorted.length) {
-    let pick = -1, bestTime = -1
-
-    // Pick the queue with the newest available job, skipping lastQ if streak limit hit
-    for (let i = 0; i < queues.length; i++) {
-      if (ptrs[i] >= queues[i].length) continue
-      if (i === lastQ && streak >= MAX_STREAK) continue
-      const t = queues[i][ptrs[i]].posted_at
-        ? new Date(queues[i][ptrs[i]].posted_at).getTime() : 0
-      if (t > bestTime) { bestTime = t; pick = i }
-    }
-
-    // All other sources exhausted — allow lastQ to continue
-    if (pick === -1) {
-      bestTime = -1
-      for (let i = 0; i < queues.length; i++) {
-        if (ptrs[i] >= queues[i].length) continue
-        const t = queues[i][ptrs[i]].posted_at
-          ? new Date(queues[i][ptrs[i]].posted_at).getTime() : 0
-        if (t > bestTime) { bestTime = t; pick = i }
-      }
-    }
-
-    if (pick === -1) break
-    result.push(queues[pick][ptrs[pick]])
-    ptrs[pick]++
-    streak = pick === lastQ ? streak + 1 : 1
-    lastQ  = pick
-  }
-
-  return result
-}
-
-export default function JobBoard({ jobs }) {
+export default function JobBoard({ initial }) {
   const [search,     setSearch]     = useState('')
   const [category,   setCategory]   = useState(null)
   const [jobType,    setJobType]    = useState(null)
@@ -188,48 +95,51 @@ export default function JobBoard({ jobs }) {
   function handleCoverLetter(job) { if (gate('cover_letter')) setCoverLetterJob(job) }
   function handleFindContact(job) { if (gate('find_contact')) setFindContactJob(job) }
 
-  const usJobs = useMemo(() => {
-    const base = jobs.filter(job => isUSOrRemoteJob(job.location))
-    console.log('[StartupHub] Total jobs received:', jobs.length)
-    console.log('[StartupHub] After removing international:', base.length)
-    return base
-  }, [jobs])
+  // Results come from /api/jobs; the first page is server-rendered into `initial`.
+  const [result,  setResult]  = useState(initial)
+  const [loading, setLoading] = useState(false)
+  const [error,   setError]   = useState(null)
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    const cutoff     = dateFilter ? Date.now() - dateFilter * 86400_000 : null
-    const customFrom = fromDate ? new Date(fromDate).getTime() : null
-    const customTo   = toDate   ? new Date(toDate + 'T23:59:59').getTime() : null
-    const useCustom  = customFrom !== null && customTo !== null
+  // Debounce typing so each keystroke doesn't hit the API.
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300)
+    return () => clearTimeout(t)
+  }, [search])
 
-    const result = usJobs.filter(job => {
-      const posted = job.posted_at ? new Date(job.posted_at).getTime() : 0
-      if (useCustom) {
-        if (posted < customFrom || posted > customTo) return false
-      } else if (cutoff) {
-        if (posted < cutoff) return false
-      }
-      if (q) {
-        const title   = job.title?.toLowerCase() || ''
-        const company = (job.company_name || job.companies?.name || '').toLowerCase()
-        if (!title.includes(q) && !company.includes(q)) return false
-      }
-      if (category && job.category !== category) return false
-      if (jobType  && job.job_type  !== jobType)  return false
-      if (location === 'remote') {
-        if (!job.remote) return false
-      } else if (location) {
-        if (!job.location?.toLowerCase().includes(location)) return false
-      }
-      if (stage && job.companies?.stage?.toLowerCase() !== stage) return false
-      return true
-    })
-    console.log('[StartupHub] After all filters / pool before interleave:', result.length)
-    return interleaveBySource(result)
-  }, [usJobs, search, category, jobType, location, stage, dateFilter, fromDate, toDate])
+  const customRangeActive = fromDate && toDate
+  const isFirstLoad = useRef(true)
 
-  const totalPages = Math.ceil(filtered.length / PER_PAGE)
-  const paginated  = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE)
+  useEffect(() => {
+    // `initial` already holds page 1 with no filters.
+    if (isFirstLoad.current) { isFirstLoad.current = false; return }
+
+    const params = new URLSearchParams()
+    if (debouncedSearch) params.set('search', debouncedSearch)
+    if (category)        params.set('category', category)
+    if (jobType)         params.set('type', jobType)
+    if (location)        params.set('location', location)
+    if (stage)           params.set('stage', stage)
+    if (customRangeActive) { params.set('from', fromDate); params.set('to', toDate) }
+    else if (dateFilter)   params.set('days', String(dateFilter))
+    if (page > 1)        params.set('page', String(page))
+
+    const controller = new AbortController()
+    setLoading(true)
+    setError(null)
+    fetch(`/api/jobs?${params}`, { signal: controller.signal })
+      .then(res => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then(data => { setResult(data); setLoading(false) })
+      .catch(err => {
+        if (err.name === 'AbortError') return
+        setError("Couldn't load jobs. Please try again.")
+        setLoading(false)
+      })
+    return () => controller.abort()
+  }, [debouncedSearch, category, jobType, location, stage, dateFilter, fromDate, toDate, customRangeActive, page])
+
+  const { jobs: paginated, total, totalAll, totalPages } = result
+  const PER_PAGE = 20
 
   function resetPage() { setPage(1) }
   function clearAll() {
@@ -238,7 +148,6 @@ export default function JobBoard({ jobs }) {
     setFromDate(''); setToDate(''); resetPage()
   }
 
-  const customRangeActive = fromDate && toDate
   const hasFilters = search || category || jobType || location || stage || dateFilter !== null || customRangeActive
 
   return (
@@ -301,7 +210,7 @@ export default function JobBoard({ jobs }) {
 
           {/* Subtext */}
           <p className="mt-2 text-sm text-zinc-500">
-            <span className="font-bold text-zinc-400">{usJobs.length.toLocaleString()}</span>
+            <span className="font-bold text-zinc-400">{totalAll.toLocaleString()}</span>
             {' '}US &amp; Remote roles across YC, Series A &amp; top-tier startups
           </p>
 
@@ -380,7 +289,7 @@ export default function JobBoard({ jobs }) {
         {/* ── Results bar ── */}
         <div className="flex items-center justify-between mb-5">
           <p className="text-sm font-medium text-zinc-500">
-            <span className="font-black text-zinc-900">{filtered.length.toLocaleString()}</span>
+            <span className="font-black text-zinc-900">{total.toLocaleString()}</span>
             {' '}jobs found
             {customRangeActive ? (
               <span className="text-zinc-400"> from {fromDate} to {toDate}</span>
@@ -401,11 +310,19 @@ export default function JobBoard({ jobs }) {
           )}
         </div>
 
+        {error && (
+          <div className="mb-5 rounded-xl border-2 border-red-100 bg-red-50 px-4 py-3 text-sm font-semibold text-red-600">
+            {error}
+          </div>
+        )}
+
         {/* ── Job grid ── */}
         {paginated.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
+          <div className={`grid grid-cols-1 md:grid-cols-2 gap-4 mb-8 transition-opacity ${loading ? 'opacity-50' : ''}`}>
             {paginated.map(job => <JobCard key={job.id} job={job} onCoverLetter={() => handleCoverLetter(job)} onFindContact={() => handleFindContact(job)} />)}
           </div>
+        ) : loading ? (
+          <div className="text-center py-24 text-sm font-semibold text-zinc-400">Loading jobs…</div>
         ) : (
           <div className="text-center py-24">
             <p className="text-5xl mb-4">🔍</p>
@@ -422,10 +339,10 @@ export default function JobBoard({ jobs }) {
             <p className="text-xs font-medium text-zinc-400">
               Showing{' '}
               <span className="text-zinc-600 font-bold">
-                {((page - 1) * PER_PAGE + 1).toLocaleString()}–{Math.min(page * PER_PAGE, filtered.length).toLocaleString()}
+                {((page - 1) * PER_PAGE + 1).toLocaleString()}–{Math.min(page * PER_PAGE, total).toLocaleString()}
               </span>
               {' '}of{' '}
-              <span className="text-zinc-600 font-bold">{filtered.length.toLocaleString()}</span>
+              <span className="text-zinc-600 font-bold">{total.toLocaleString()}</span>
               {' '}results
             </p>
 
